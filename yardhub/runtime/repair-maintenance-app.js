@@ -387,14 +387,27 @@
     event.preventDefault();if(!currentMachine||access?.canAddRepairMaintenanceMachinery!==true)return;
     const name=$('newModelName').value.trim();if(!name)return;
     const button=$('addModelSave');button.disabled=true;button.textContent='SAVING…';
-    try{const result=await api('model-add',{machineType:currentMachine.key,name});$('newModelName').value='';await refreshMachineConfiguration();await syncDashboardAssetsAfterSettings(result.asset?.id||'');say('Registered machine added to this category and is immediately selectable.',machineSettingsStatusTarget(),'ok')}
+    try{
+      const result=await api('model-add',{machineType:currentMachine.key,name});
+      await refreshMachineConfiguration();
+      const persistedModel=machineModels.find(model=>model.id===result?.asset?.id&&model.name===name);
+      if(!persistedModel)throw new Error('GitHub accepted the machinery model request, but a fresh private-repository read did not confirm the model. It is NOT confirmed as saved.');
+      $('newModelName').value='';
+      await syncDashboardAssetsAfterSettings(result.asset.id);
+      say('Registered machine saved and verified from the private GitHub repository.',machineSettingsStatusTarget(),'ok');
+    }
     catch(error){say(error.message,machineSettingsStatusTarget(),'error')}
     finally{button.disabled=false;button.textContent='ADD MACHINE'}
   }
   async function removeMachineModel(model){
     if(!currentMachine||!model)return;
     if(!window.confirm('Archive “'+model.name+'” from '+currentMachine.label+'? Its fault history will be preserved.'))return;
-    try{await api('model-delete',{machineType:currentMachine.key,modelId:model.id});await refreshMachineConfiguration();say('Registered machine archived. Its fault history and historical records were preserved.',machineSettingsStatusTarget(),'ok')}
+    try{
+      await api('model-delete',{machineType:currentMachine.key,modelId:model.id});
+      await refreshMachineConfiguration();
+      if(machineModels.some(item=>item.id===model.id))throw new Error('GitHub accepted the archive request, but a fresh private-repository read still contains the machine model. Archive is NOT confirmed.');
+      say('Registered machine archive verified from the private GitHub repository. Its fault history and historical records were preserved.',machineSettingsStatusTarget(),'ok');
+    }
     catch(error){say(error.message,machineSettingsStatusTarget(),'error')}
   }
   function setRegisterMessage(message){
@@ -538,10 +551,12 @@
       if(wasEdit&&access?.canManageRepairMaintenanceMachinery!==true)throw new Error('INPUT access allows adding machinery but not editing existing machines.');
       const result=wasEdit?await api('asset-update',{...payload,assetId:editingAssetId}):await api('asset-add',payload);
       const saved=result.asset;if(!saved)throw new Error('The R&M service did not confirm the machinery record.');
+      await refreshMachineConfiguration();
+      const persistedAsset=settingsAssets.find(item=>item.id===saved.id&&item.make_model===makeModel&&item.status==='ACTIVE');
+      if(!persistedAsset)throw new Error('GitHub accepted the machinery change, but a fresh private-repository read did not confirm the registered machine. Change is NOT confirmed as saved.');
       closeOverlay('assetOverlay');editingAssetId=null;editingAssetRecord=null;
       if(fromSettings){
         settingsSelectedAssetId=saved.id;
-        await refreshMachineConfiguration();
         if(dashboardWasVisible)await syncDashboardAssetsAfterSettings(saved.id);
         say(wasEdit?'Machine details updated.':'Machine registered successfully.','machineSettingsModalStatus','ok');
       }else{
@@ -560,10 +575,11 @@
     try{
       await api('asset-archive',{machineType:currentMachine.key,assetId:asset.id});
       const fromSettings=assetEditorFromSettings,dashboardWasVisible=assetEditorDashboardVisible;
+      await refreshMachineConfiguration();
+      if(settingsAssets.some(item=>item.id===asset.id&&item.status==='ACTIVE'))throw new Error('GitHub accepted the machinery archive request, but a fresh private-repository read still shows the machine as active. Archive is NOT confirmed.');
       closeOverlay('assetOverlay');editingAssetId=null;editingAssetRecord=null;
       if(fromSettings){
         settingsSelectedAssetId='';
-        await refreshMachineConfiguration();
         if(dashboardWasVisible)await syncDashboardAssetsAfterSettings(currentAsset?.id||'');
         say('Machine archived. Its fault history remains available.','machineSettingsModalStatus','ok');
       }else{
