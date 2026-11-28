@@ -468,6 +468,9 @@
       if(requestedYardRoleId&&String(persistedUser.yardRoleId||persistedUser.requestedYardRoleId||'')!==requestedYardRoleId){
         throw new Error('The GitHub save response was received, but a fresh private-repository read did not confirm the requested YARD ROLE. The account change is NOT confirmed as saved.');
       }
+      if(!canonicalIdentity&&String(persistedUser.hubTier||'').toUpperCase()!==hubTier){
+        throw new Error('The GitHub save response was received, but a fresh private-repository read did not confirm the YARD HUB tier. The change is NOT confirmed as saved.');
+      }
       closeUserModal();
       setStatus((isNew||pendingProvisioning)&&!enabled
         ?'USER + STAFF SAVED WITH A PENDING YARD ROLE AND VERIFIED FROM THE PRIVATE GITHUB REPOSITORY. ACCOUNT REMAINS INACTIVE.'
@@ -593,8 +596,13 @@
     setBusy(true);setStatus('UPDATING PROTECTED ROOTS…');
     try{
       await callApi('roots-manage',{userId:item.userId,staffId:item.staffId,lifecycleAction,rootsClass,version:item.version||undefined});
-      await loadRootsState();await loadState();
-      setStatus('PROTECTED ROOTS ASSIGNMENT UPDATED.','ok');
+      const refreshedRoots=await loadRootsState();await loadState();
+      const persisted=refreshedRoots?.assignments?.find(row=>String(row.userId||'').toLowerCase()===String(item.userId).toLowerCase());
+      const confirmed=lifecycleAction==='REVOKE'
+        ?Boolean(persisted&&persisted.status!=='ACTIVE')
+        :Boolean(persisted&&persisted.status==='ACTIVE'&&persisted.rootsClass===rootsClass);
+      if(!confirmed)throw new Error('GitHub accepted the ROOTS request, but a fresh private-repository read did not confirm the requested authority state. Change is NOT confirmed.');
+      setStatus('PROTECTED ROOTS ASSIGNMENT VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
     }catch(error){setStatus(error.message||'ROOTS operation failed.','error')}
     finally{setBusy(false)}
   }
@@ -608,9 +616,11 @@
     setBusy(true);setStatus('ASSIGNING PROTECTED ADMIN…');
     try{
       await callApi('roots-manage',{userId,staffId,lifecycleAction:'ASSIGN',rootsClass:'ADMIN'});
-      $('yardHubDev1UserId').value='';$('yardHubDev1StaffId').value='';
       await loadState();
-      setStatus('PROTECTED ADMIN ASSIGNMENT CREATED.','ok');
+      const persisted=state.users.find(row=>String(row.userId||'').toLowerCase()===userId.toLowerCase());
+      if(!persisted||persisted.rootsClass!=='ADMIN'||persisted.rootsStatus!=='ACTIVE')throw new Error('GitHub accepted the ADMIN ROOTS request, but a fresh private-repository read did not confirm the assignment. Change is NOT confirmed.');
+      $('yardHubDev1UserId').value='';$('yardHubDev1StaffId').value='';
+      setStatus('PROTECTED ADMIN ASSIGNMENT VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
     }catch(error){setStatus(error.message||'ADMIN assignment failed.','error')}
     finally{setBusy(false)}
   }
