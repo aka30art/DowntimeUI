@@ -168,7 +168,7 @@
   }
   async function refreshMachineConfiguration(){
     if(!currentMachine)return;
-    const assetRequest=access?.canReadRepairMaintenanceMachinery===true
+    const assetRequest=(access?.canReadRepairMaintenanceMachinery===true||access?.canAddRepairMaintenanceMachinery===true||access?.canManageRepairMaintenanceMachinery===true)
       ?api('asset-list',{machineType:currentMachine.key})
       :Promise.resolve({assets:[]});
     const [settingsResult,modelsResult,assetResult]=await Promise.all([
