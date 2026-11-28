@@ -180,7 +180,11 @@ try {
   async function authenticateAndOpenStaff(page, fixture) {
     await page.locator("#centralUsername option[value='" + fixture.username + "']").waitFor({ state: "attached", timeout: 30000 });
     await page.locator("#centralUsername").selectOption(fixture.username);
-    await page.locator("#teamPin").fill(fixture.pin);
+    // The production PIN field is intentionally read-only; authenticate through its real keypad.
+    for (const digit of fixture.pin) {
+      await page.locator('.pinpad[data-pinpad="teamPin"] button[data-key="' + digit + '"]').click();
+    }
+    assert.equal(await page.locator("#teamPin").inputValue(), fixture.pin, "The real PIN keypad must enter the complete test PIN.");
     await page.locator("#unlockBtn").click();
     await page.waitForFunction(() => {
       const hub = document.getElementById("yardHub");
