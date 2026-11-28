@@ -48,6 +48,20 @@ const apiHeaders = {
   "Content-Type": "application/json"
 };
 const apiBase = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
+const staffRoleId = globalThis.crypto.randomUUID();
+const fixtureSuffix = globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase();
+const staffViewerA = { username: "HUBVIEWA" + fixtureSuffix, pin: "2468", userId: globalThis.crypto.randomUUID(), staffId: globalThis.crypto.randomUUID() };
+const staffViewerB = { username: "HUBVIEWB" + fixtureSuffix, pin: "1357", userId: globalThis.crypto.randomUUID(), staffId: globalThis.crypto.randomUUID() };
+const pinHash = async (pin, salt) => {
+  const encoder = new TextEncoder();
+  const key = await globalThis.crypto.subtle.importKey("raw", encoder.encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: encoder.encode(salt), iterations: 150000, hash: "SHA-256" },
+    key,
+    256
+  );
+  return Buffer.from(bits).toString("hex");
+};
 
 try {
   const metadataResponse = await fetch(apiBase, { headers: apiHeaders });
@@ -97,6 +111,116 @@ try {
     if (i === 0) pageA = page;
     else pageB = page;
   }
+
+  // Create two distinct canonical USER identities on the disposable private-data
+  // branch. Both receive Management VIEW only; neither receives MANAGE.
+  const staffFixtureAccounts = await Promise.all([staffViewerA, staffViewerB].map(async (fixture, index) => {
+    const pinSalt = "yardhub-real-browser-" + globalThis.crypto.randomUUID();
+    return {
+      username: fixture.username,
+      displayName: "Browser Acceptance Viewer " + (index === 0 ? "A" : "B"),
+      tier: "USER",
+      enabled: true,
+      status: "ACTIVE",
+      userId: fixture.userId,
+      staffId: fixture.staffId,
+      yardRoleId: staffRoleId,
+      pinSalt,
+      pinHash: await pinHash(fixture.pin, pinSalt)
+    };
+  }));
+  const staffPermissions = ["SCPL", "R&M", "Management", "SCFL", "Traffic"].map(department => ({
+    id: globalThis.crypto.randomUUID(),
+    yard_role_id: staffRoleId,
+    department,
+    can_view: department === "Management",
+    can_enter: false,
+    can_edit: false,
+    can_manage: false
+  }));
+  const fixtureCommit = await pageA.evaluate(async ({ roleId, accounts, permissions }) => {
+    const store = window.YARDHUB_GITHUB_STORE;
+    const current = await store.readDatabase();
+    return store.transactDatabase({
+      expectedRevision: current.revision,
+      actorId: "REAL-BROWSER-STAFF-ACCEPTANCE",
+      operationId: "staff-view-fixture-" + crypto.randomUUID(),
+      mutate(tables) {
+        const bank = (tables.downtime_central_bank || []).find(row => Number(row.id) === 1);
+        if (!bank?.payload || !Array.isArray(bank.payload.users)) throw new Error("Central USER registry is unavailable in the private test repository.");
+        bank.payload.users.push(...accounts);
+        bank.version = Number(bank.version || 0) + 1;
+        bank.updated_at = new Date().toISOString();
+        tables.yard_roles ||= [];
+        tables.yard_role_department_permissions ||= [];
+        tables.yard_role_assignments ||= [];
+        tables.yard_roles.push({ id: roleId, name: "BROWSER VIEW ACCEPTANCE", description: "Temporary browser test role", status: "ACTIVE", version: 1, created_at: new Date().toISOString() });
+        tables.yard_role_department_permissions.push(...permissions);
+        accounts.forEach(account => tables.yard_role_assignments.push({
+          id: crypto.randomUUID(),
+          user_id: account.userId,
+          staff_id: account.staffId,
+          yard_role_id: roleId,
+          status: "ACTIVE",
+          version: 1,
+          verified_at: new Date().toISOString()
+        }));
+      }
+    });
+  }, { roleId: staffRoleId, accounts: staffFixtureAccounts, permissions: staffPermissions });
+  assert.ok(fixtureCommit?.revision > 0, "The two temporary canonical VIEW accounts and Management VIEW role must commit to the private test branch.");
+
+  // Re-open each isolated browser profile so central authentication and the
+  // settings API must read the freshly committed users and canonical role.
+  for (const page of [pageA, pageB]) {
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForFunction(() => window.YARDHUB_GITHUB_CONNECTED === true && !!window.YARDHUB_GITHUB_STORE, null, { timeout: 60000 });
+  }
+  async function authenticateAndOpenStaff(page, fixture) {
+    await page.locator("#centralUsername option[value='" + fixture.username + "']").waitFor({ state: "attached", timeout: 30000 });
+    await page.locator("#centralUsername").selectOption(fixture.username);
+    await page.locator("#teamPin").fill(fixture.pin);
+    await page.locator("#unlockBtn").click();
+    await page.waitForFunction(() => {
+      const hub = document.getElementById("yardHub");
+      return !!hub && !hub.hidden;
+    }, null, { timeout: 60000 });
+    await page.waitForFunction(() => {
+      const tile = document.getElementById("launchStaffManagementBtn");
+      return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none";
+    }, null, { timeout: 30000 });
+    await page.evaluate(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__staffSettingsStateReadback = null;
+      window.fetch = async (...args) => {
+        const url = String(args[0]?.url || args[0] || "");
+        const init = args[1] || {};
+        let action = "";
+        try { action = JSON.parse(init.body || "{}").action || ""; } catch {}
+        const response = await originalFetch(...args);
+        if (url.includes("yard-hub-settings-api") && action === "settings-state") {
+          window.__staffSettingsStateReadback = { status: response.status, body: await response.clone().json().catch(() => null) };
+        }
+        return response;
+      };
+    });
+    await page.locator("#launchStaffManagementBtn").click();
+    await page.waitForFunction(() => {
+      const screen = document.getElementById("yardHubSettingsScreen");
+      return !!screen && !screen.hidden;
+    }, null, { timeout: 30000 });
+    const result = await page.evaluate(() => ({
+      readback: window.__staffSettingsStateReadback,
+      homeVisible: !!document.getElementById("yardHubSettingsHome") && !document.getElementById("yardHubSettingsHome").hidden
+    }));
+    assert.equal(result.readback?.status, 200, fixture.username + " must receive HTTP 200 from authenticated settings-state.");
+    assert.equal(result.readback?.body?.user?.username, fixture.username, "settings-state must resolve the authenticated user in this browser profile.");
+    assert.equal(result.readback?.body?.canViewStaffUsers, true, "Management VIEW must grant Staff & Management access.");
+    assert.equal(result.readback?.body?.canManageStaffUsers, false, "The test account must remain VIEW-only.");
+    assert.equal(result.homeVisible, true, "The dedicated Staff & Management home must render after the real tile click.");
+  }
+  await authenticateAndOpenStaff(pageA, staffViewerA);
+  await authenticateAndOpenStaff(pageB, staffViewerB);
 
   const baselineB = await pageB.evaluate(async () => {
     const result = await window.YARDHUB_GITHUB_STORE.readDatabase();
