@@ -218,6 +218,44 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
   assert.ok(read.tables.yard_roles.some(row => row.id === roleId && row.status === "ACTIVE"));
   assert.ok(read.tables.yard_role_assignments.some(row => row.user_id === unique + "-user" && row.yard_role_id === roleId));
 
+  // Presets and module settings: commit representative R&M/GATELOG configuration
+  // records, then verify them through an independent store with an empty local cache.
+  read = await store.readDatabase();
+  const rmSettings = read.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT");
+  assert.ok(rmSettings, "R&M machine settings row must exist for repository persistence acceptance.");
+  const expectedModelDropdown = rmSettings.model_dropdown_enabled !== true;
+  await mutate("rm-settings-save", tables => {
+    const row = tables.repair_maintenance_machine_settings.find(item => item.machine_type === "OTHER_EQUIPMENT");
+    row.model_dropdown_enabled = expectedModelDropdown;
+    row.updated_by = "DEV";
+    row.updated_at = now().toISOString();
+  });
+  const rmPreset = { id: globalThis.crypto.randomUUID(), machine_type: "OTHER_EQUIPMENT", name: "Acceptance " + runId, is_other: false, created_at: now().toISOString() };
+  const gatelogCustomer = { id: globalThis.crypto.randomUUID(), customer_name: "Acceptance " + runId, active: true, created_at: now().toISOString() };
+  const gatelogWasteType = { id: globalThis.crypto.randomUUID(), label: "Acceptance " + runId, active: true, created_at: now().toISOString() };
+  await mutate("module-catalogue-presets-save", tables => {
+    tables.repair_maintenance_machine_presets.push(rmPreset);
+    tables.gatelog_customers.push(gatelogCustomer);
+    tables.gatelog_waste_types.push(gatelogWasteType);
+  });
+  const freshModuleReader = createGitHubDataStore({
+    owner, repo, branch, token, systemId: "YARDHUB-PRIMARY",
+    fetchImpl: globalThis.fetch, cacheStorage: memoryStorage()
+  });
+  const freshModuleRead = await freshModuleReader.readDatabase();
+  assert.equal(freshModuleRead.offline, false, "Module settings read-back must use a live GitHub repository read.");
+  assert.equal(
+    freshModuleRead.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT")?.model_dropdown_enabled,
+    expectedModelDropdown,
+    "R&M setting value must survive a fresh repository read."
+  );
+  assert.ok(freshModuleRead.tables.repair_maintenance_machine_presets.some(row => row.id === rmPreset.id && row.name === rmPreset.name),
+    "R&M preset must survive a fresh repository read.");
+  assert.ok(freshModuleRead.tables.gatelog_customers.some(row => row.id === gatelogCustomer.id && row.customer_name === gatelogCustomer.customer_name),
+    "GATELOG customer preset/catalogue item must survive a fresh repository read.");
+  assert.ok(freshModuleRead.tables.gatelog_waste_types.some(row => row.id === gatelogWasteType.id && row.label === gatelogWasteType.label),
+    "GATELOG waste type must survive a fresh repository read.");
+
   // Spectator Read: confirm a second independent store sees the published records without a write.
   const spectator = createGitHubDataStore({ owner, repo, branch, token, systemId: "YARDHUB-PRIMARY", fetchImpl: globalThis.fetch, cacheStorage: memoryStorage() });
   const spectatorRead = await spectator.readDatabase();
