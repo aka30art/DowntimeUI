@@ -222,14 +222,29 @@
     updateRegistrationSaveState();
     clearStatus('machineSettingsModalStatus');
   }
+  async function saveAndConfirmMachineSettings(changes){
+    if(!currentMachine)throw new Error('Select a machinery category before saving settings.');
+    const fieldMap={modelDropdownEnabled:'model_dropdown_enabled',assetSelectorEnabled:'asset_selector_enabled',registrationEnabled:'registration_enabled'};
+    const expected=Object.entries(changes).filter(([key,value])=>Object.prototype.hasOwnProperty.call(fieldMap,key)&&typeof value==='boolean');
+    if(!expected.length)throw new Error('No valid machinery settings were supplied.');
+    // The write response is returned only after the GitHub data transaction commits.
+    await api('settings-update',{machineType:currentMachine.key,...changes});
+    // Confirm against a new read from the private repository before showing success.
+    const readback=await api('settings-get',{machineType:currentMachine.key});
+    const persisted=readback?.settings;
+    if(!persisted)throw new Error('GitHub accepted the settings request, but the private repository read-back returned no settings. Save is NOT confirmed.');
+    for(const [key,value] of expected){
+      if(persisted[fieldMap[key]]!==value)throw new Error('GitHub save could not be verified from the private repository ('+fieldMap[key]+'). The settings are NOT confirmed as saved. Refresh and retry.');
+    }
+    return persisted;
+  }
   async function saveRegistrationSetting(){
     if(!currentMachine||access?.canManageRepairMaintenancePresets!==true)return;
     const button=$('saveRegistrationSettings');
     if(!button||registrationDraft===(machineSettings.registration_enabled!==false))return;
     button.disabled=true;button.textContent='SAVING…';
     try{
-      const result=await api('settings-update',{machineType:currentMachine.key,registrationEnabled:registrationDraft});
-      machineSettings=result.settings||{...machineSettings,registration_enabled:registrationDraft};
+      machineSettings=await saveAndConfirmMachineSettings({registrationEnabled:registrationDraft});
       registrationDraft=machineSettings.registration_enabled!==false;
       $('registrationEnabled').checked=registrationDraft;
       updateRegistrationSaveState();
@@ -255,8 +270,7 @@
     if(!button||assetSelectorDraft===(machineSettings.asset_selector_enabled===true))return;
     button.disabled=true;button.textContent='SAVING…';
     try{
-      const result=await api('settings-update',{machineType:currentMachine.key,assetSelectorEnabled:assetSelectorDraft});
-      machineSettings=result.settings||{...machineSettings,asset_selector_enabled:assetSelectorDraft};
+      machineSettings=await saveAndConfirmMachineSettings({assetSelectorEnabled:assetSelectorDraft});
       assetSelectorDraft=machineSettings.asset_selector_enabled===true;
       $('assetSelectorEnabled').checked=assetSelectorDraft;
       updateAssetSelectorVisibility();
@@ -283,8 +297,7 @@
     if(!button||modelDropdownDraft===(machineSettings.model_dropdown_enabled===true))return;
     button.disabled=true;button.textContent='SAVING…';
     try{
-      const result=await api('settings-update',{machineType:currentMachine.key,modelDropdownEnabled:modelDropdownDraft});
-      machineSettings=result.settings||{...machineSettings,model_dropdown_enabled:modelDropdownDraft};
+      machineSettings=await saveAndConfirmMachineSettings({modelDropdownEnabled:modelDropdownDraft});
       modelDropdownDraft=machineSettings.model_dropdown_enabled===true;
       $('modelDropdownEnabled').checked=modelDropdownDraft;
       renderAssetSelect();
@@ -604,14 +617,28 @@
     event.preventDefault();if(busy||!currentMachine)return;
     const name=$('newPresetName').value.trim();if(!name)return;
     const button=$('addPresetSave');button.disabled=true;button.textContent='SAVING…';
-    try{await api('preset-add',{machineType:currentMachine.key,name});$('newPresetName').value='';await refreshMachinePresets();say('Machine preset added.',machineSettingsStatusTarget(),'ok')}
+    try{
+      const saved=await api('preset-add',{machineType:currentMachine.key,name});
+      await refreshMachinePresets();
+      if(!saved?.preset?.id||!machinePresets.some(preset=>preset.id===saved.preset.id&&preset.name===name)){
+        throw new Error('GitHub accepted the preset request, but a fresh private-repository read did not confirm it. Preset is NOT confirmed as saved.');
+      }
+      $('newPresetName').value='';say('Machine preset saved and verified from the private GitHub repository.',machineSettingsStatusTarget(),'ok');
+    }
     catch(error){say(error.message,machineSettingsStatusTarget(),'error')}
     finally{button.disabled=false;button.textContent='ADD PRESET'}
   }
   async function removeMachinePreset(preset){
     if(!currentMachine||!preset||preset.is_other)return;
     if(!window.confirm(`Remove “${preset.name}” from ${currentMachine.label}? Existing fault records will be retained.`))return;
-    try{await api('preset-delete',{machineType:currentMachine.key,presetId:preset.id});await refreshMachinePresets();say('Machine preset removed. Existing fault records were not changed.',machineSettingsStatusTarget(),'ok')}
+    try{
+      await api('preset-delete',{machineType:currentMachine.key,presetId:preset.id});
+      await refreshMachinePresets();
+      if(machinePresets.some(item=>item.id===preset.id)){
+        throw new Error('GitHub accepted the removal request, but a fresh private-repository read still contains this preset. Removal is NOT confirmed.');
+      }
+      say('Machine preset removal verified from the private GitHub repository. Existing fault records were not changed.',machineSettingsStatusTarget(),'ok');
+    }
     catch(error){say(error.message,machineSettingsStatusTarget(),'error')}
   }
   async function openDetails(id,number){
