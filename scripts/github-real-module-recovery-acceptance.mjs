@@ -222,10 +222,22 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
   // records, then verify them through an independent store with an empty local cache.
   read = await store.readDatabase();
   const rmSettings = read.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT");
-  assert.ok(rmSettings, "R&M machine settings row must exist for repository persistence acceptance.");
-  const expectedModelDropdown = rmSettings.model_dropdown_enabled !== true;
+  // The configured private repository may not yet have a settings row for every
+  // category. The production API must create that row from its defaults on first save.
+  const expectedModelDropdown = rmSettings ? rmSettings.model_dropdown_enabled !== true : false;
   await mutate("rm-settings-save", tables => {
-    const row = tables.repair_maintenance_machine_settings.find(item => item.machine_type === "OTHER_EQUIPMENT");
+    let row = tables.repair_maintenance_machine_settings.find(item => item.machine_type === "OTHER_EQUIPMENT");
+    if (!row) {
+      row = {
+        id: globalThis.crypto.randomUUID(),
+        machine_type: "OTHER_EQUIPMENT",
+        model_dropdown_enabled: true,
+        asset_selector_enabled: true,
+        registration_enabled: true,
+        created_at: now().toISOString()
+      };
+      tables.repair_maintenance_machine_settings.push(row);
+    }
     row.model_dropdown_enabled = expectedModelDropdown;
     row.updated_by = "DEV";
     row.updated_at = now().toISOString();
