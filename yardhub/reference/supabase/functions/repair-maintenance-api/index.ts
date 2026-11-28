@@ -318,8 +318,16 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await db.from("repair_maintenance_machine_settings")
         .select("machine_type,model_dropdown_enabled,asset_selector_enabled,registration_enabled,updated_at")
         .eq("machine_type", body.machineType).maybeSingle();
-      if (error || !data) return json({ error: "Unable to load this category's R&M settings. Apply the R&M model catalogue migration and retry." }, 503);
-      return json({ settings: data });
+      if (error) return json({ error: "Unable to load this category's R&M settings from the private repository." }, 503);
+      // A category without a saved row has the documented defaults. The first
+      // edit creates the row below; loading defaults alone does not claim a save.
+      return json({ settings: data || {
+        machine_type: body.machineType,
+        model_dropdown_enabled: true,
+        asset_selector_enabled: true,
+        registration_enabled: true,
+        updated_at: null
+      } });
     }
 
     if (action === "settings-update") {
@@ -330,11 +338,28 @@ Deno.serve(async (req: Request) => {
       if (typeof body.assetSelectorEnabled === "boolean") updates.asset_selector_enabled = body.assetSelectorEnabled;
       if (typeof body.registrationEnabled === "boolean") updates.registration_enabled = body.registrationEnabled;
       if (typeof body.modelDropdownEnabled !== "boolean" && typeof body.assetSelectorEnabled !== "boolean" && typeof body.registrationEnabled !== "boolean") return json(fail("Choose a MAKE / MODEL, registration, or registered-machine menu setting."), 400);
-      const { data, error } = await db.from("repair_maintenance_machine_settings").update(updates)
-        .eq("machine_type", body.machineType)
-        .select("machine_type,model_dropdown_enabled,asset_selector_enabled,registration_enabled,updated_at").maybeSingle();
-      if (error) return json({ error: "Unable to save the R&M category settings." }, 503);
-      if (!data) return json({ error: "R&M category settings were not found. Apply the R&M machine selector migration and retry." }, 404);
+      const { data: existing, error: lookupError } = await db.from("repair_maintenance_machine_settings")
+        .select("*").eq("machine_type", body.machineType).maybeSingle();
+      if (lookupError) return json({ error: "Unable to read the current R&M category settings before saving." }, 503);
+      const defaults = {
+        model_dropdown_enabled: true,
+        asset_selector_enabled: true,
+        registration_enabled: true
+      };
+      const row = {
+        ...(existing || {}),
+        id: existing?.id || crypto.randomUUID(),
+        machine_type: body.machineType,
+        ...defaults,
+        ...(existing || {}),
+        ...updates
+      };
+      const { data, error } = await db.from("repair_maintenance_machine_settings")
+        .upsert(row, { onConflict: "machine_type" })
+        .select("machine_type,model_dropdown_enabled,asset_selector_enabled,registration_enabled,updated_at")
+        .maybeSingle();
+      if (error) return json({ error: "Unable to commit R&M category settings to the private repository." }, 503);
+      if (!data) return json({ error: "GitHub did not return a committed R&M settings row. The change is NOT confirmed as saved." }, 503);
       await audit("rm-machine-settings-update", { machineType: data.machine_type, modelDropdownEnabled: data.model_dropdown_enabled, assetSelectorEnabled: data.asset_selector_enabled, registrationEnabled: data.registration_enabled });
       return json({ settings: data });
     }
