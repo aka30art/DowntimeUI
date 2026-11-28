@@ -155,6 +155,24 @@
     window.dispatchEvent(new Event('yard-hub:shown'));
   }
   function onGridClick(event){
+    // Staff & Management is a dedicated YARDHUB workspace, not the legacy
+    // tracker settings view. Intercept the built-in tile before any legacy
+    // bubble-phase handler, even while the published menu is still loading.
+    const staffButton=event.target.closest('.yard-grid #launchStaffManagementBtn');
+    if(staffButton){
+      event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
+      const openStaff=window.openYardHubStaffManagement;
+      if(typeof openStaff!=='function'){
+        const status=document.getElementById('yardFloorStatus');
+        if(status)status.textContent='STAFF MANAGEMENT UNAVAILABLE · RELOAD YARDHUB';
+        return;
+      }
+      Promise.resolve().then(()=>openStaff()).catch(error=>{
+        const status=document.getElementById('yardFloorStatus');
+        if(status)status.textContent='STAFF MANAGEMENT FAILED · '+(error?.message||'Unable to open workspace');
+      });
+      return;
+    }
     const button=event.target.closest('.yard-grid .yard-tile[data-structure-id]');
     if(!button||!menu)return;
     const entry=menu.departments.find(item=>item.id===button.dataset.structureId);
