@@ -299,7 +299,13 @@
         assignButton.addEventListener('click',async()=>{
           if(!select.value)return;
           setBusy(true);setStatus('ASSIGNING YARD ROLE…');
-          try{await callApi('assign-user-role',{userId:user.userId,yardRoleId:select.value,assignmentVersion:Number(user.yardRoleVersion||0)||undefined});await loadState();setStatus('YARD ROLE ASSIGNED.','ok')}
+          try{
+            await callApi('assign-user-role',{userId:user.userId,yardRoleId:select.value,assignmentVersion:Number(user.yardRoleVersion||0)||undefined});
+            await loadState();
+            const persistedUser=state.users.find(item=>String(item.userId||'').toLowerCase()===String(user.userId).toLowerCase());
+            if(!persistedUser||String(persistedUser.yardRoleId||'')!==String(select.value))throw new Error('GitHub accepted the YARD ROLE assignment, but a fresh private-repository read did not confirm it. Assignment is NOT confirmed.');
+            setStatus('YARD ROLE ASSIGNMENT SAVED AND VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
+          }
           catch(error){setStatus(error.message||'Unable to assign YARD ROLE.','error')}
           finally{setBusy(false)}
         });
@@ -454,12 +460,19 @@
         const assigned=await callApi('save-user-tier',{username,tier:hubTier,version:state.permissionVersion});
         state.permissionVersion=Number(assigned.version||state.permissionVersion+1);
       }
-      closeUserModal();
       await loadState();
+      const persistedUser=state.users.find(user=>String(user.username).toLowerCase()===username.toLowerCase());
+      if(!persistedUser||String(persistedUser.displayName||persistedUser.username)!==displayName||persistedUser.enabled!==enabled){
+        throw new Error('The GitHub save response was received, but a fresh private-repository read did not confirm the USER details. The account change is NOT confirmed as saved.');
+      }
+      if(requestedYardRoleId&&String(persistedUser.yardRoleId||persistedUser.requestedYardRoleId||'')!==requestedYardRoleId){
+        throw new Error('The GitHub save response was received, but a fresh private-repository read did not confirm the requested YARD ROLE. The account change is NOT confirmed as saved.');
+      }
+      closeUserModal();
       setStatus((isNew||pendingProvisioning)&&!enabled
-        ?'USER + STAFF SAVED WITH A PENDING YARD ROLE. ACCOUNT REMAINS INACTIVE.'
-        :(isNew||pendingProvisioning)?'USER, STAFF AND CANONICAL YARD ROLE PROVISIONED.'
-        :yardRoleChanged?'CANONICAL YARD ROLE REASSIGNED.':canonicalIdentity?'CANONICAL USER AND LINKED STAFF DETAILS SAVED.':'LEGACY USER AND YARD HUB SETTINGS SAVED.','ok');
+        ?'USER + STAFF SAVED WITH A PENDING YARD ROLE AND VERIFIED FROM THE PRIVATE GITHUB REPOSITORY. ACCOUNT REMAINS INACTIVE.'
+        :(isNew||pendingProvisioning)?'USER, STAFF AND CANONICAL YARD ROLE VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.'
+        :yardRoleChanged?'CANONICAL YARD ROLE REASSIGNED AND VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.':canonicalIdentity?'CANONICAL USER AND LINKED STAFF DETAILS VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.':'LEGACY USER AND YARD HUB SETTINGS VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
     }catch(error){
       const detail=centralSaved||error?.centralUserSaved
         ?'Central USER + STAFF record was saved, but YARD ROLE assignment or activation did not complete. Refresh the user list before retrying. '
@@ -491,7 +504,9 @@
         state.centralVersion=Number(result.version||state.centralVersion+1);
       }
       await loadState();
-      setStatus('ACCOUNT '+(enabled?'RE-ENABLED.':'DISABLED.')+' Existing sessions have been revoked.','ok');
+      const persistedUser=state.users.find(item=>String(item.username).toLowerCase()===String(user.username).toLowerCase());
+      if(!persistedUser||persistedUser.enabled!==enabled)throw new Error('GitHub accepted the account status change, but a fresh private-repository read did not confirm it. Status change is NOT confirmed.');
+      setStatus('ACCOUNT '+(enabled?'RE-ENABLED.':'DISABLED.')+' Verified from the private GitHub repository. Existing sessions have been revoked.','ok');
     }catch(error){setStatus(error.message||'Unable to update account status.','error')}
     finally{setBusy(false)}
   }
@@ -694,10 +709,16 @@
     if(workingYardRolePermissions.some(row=>yardRoleLevel(row).startsWith('INVALID'))){setStatus('Choose one valid OFF, READ ONLY, INPUT or MANAGE level for every department.','error');return}
     setBusy(true);setStatus('SAVING YARD ROLE…');
     try{
-      await callApi('yard-role-save',{roleId:editingYardRoleId||undefined,version:editingYardRoleVersion,name,description,status,permissions:workingYardRolePermissions});
+      const saved=await callApi('yard-role-save',{roleId:editingYardRoleId||undefined,version:editingYardRoleVersion,name,description,status,permissions:workingYardRolePermissions});
       await loadState();
+      const persistedRole=state.roleCatalogue.find(role=>String(role.id)===String(saved?.role?.id));
+      const normalisePermissions=rows=>rows.map(row=>({department:row.department,can_view:row.can_view===true||row.view===true,can_enter:row.can_enter===true||row.enter===true,can_edit:row.can_edit===true||row.edit===true,can_manage:row.can_manage===true||row.manage===true})).sort((a,b)=>a.department.localeCompare(b.department));
+      if(!persistedRole||persistedRole.name!==name||persistedRole.description!==description||persistedRole.status!==status||
+        JSON.stringify(normalisePermissions(persistedRole.permissions||[]))!==JSON.stringify(normalisePermissions(workingYardRolePermissions))){
+        throw new Error('GitHub accepted the YARD ROLE request, but a fresh private-repository read did not confirm the saved role and permission matrix. YARD ROLE is NOT confirmed as saved.');
+      }
       $('yardHubRoleModal').hidden=true;editingYardRoleId=null;editingYardRoleVersion=0;workingYardRolePermissions=[];yardRoleOriginal=null;
-      setStatus('YARD ROLE SAVED.','ok');
+      setStatus('YARD ROLE AND FIVE-DEPARTMENT PERMISSIONS VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
     }catch(error){
       setStatus(error.message||'Unable to save YARD ROLE.','error');
       if(error.status===409){try{await loadState()}catch{}}
@@ -770,9 +791,15 @@
     if(saving||!state||!hasUnsavedTierChanges())return;
     setBusy(true);setStatus('SAVING YARD HUB PERMISSIONS…');
     try{
-      const result=await callApi('save-tier-settings',{version:state.permissionVersion,payload:workingPayload});
-      state.permissionVersion=Number(result.version||state.permissionVersion+1);
-      await loadState();setStatus('YARD HUB TIER PERMISSIONS SAVED.','ok');
+      const expectedPayload=JSON.parse(JSON.stringify(workingPayload));
+      const result=await callApi('save-tier-settings',{version:state.permissionVersion,payload:expectedPayload});
+      await loadState();
+      const tierValuesMatch=Object.entries(expectedPayload.tiers||{}).every(([tier,permissions])=>
+        Object.entries(permissions||{}).every(([section,level])=>state.tierPermissions?.tiers?.[tier]?.[section]===level));
+      if(Number(state.permissionVersion)!==Number(result.version)||!tierValuesMatch){
+        throw new Error('GitHub accepted the permissions request, but a fresh private-repository read did not confirm the saved tier permissions and version. Settings are NOT confirmed as saved.');
+      }
+      setStatus('YARD HUB TIER PERMISSIONS VERIFIED FROM THE PRIVATE GITHUB REPOSITORY.','ok');
     }catch(error){
       setStatus(error.message||'Unable to save YARD HUB permissions.','error');
       if(error.status===409){try{await loadState()}catch{}}
