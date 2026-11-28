@@ -23,6 +23,38 @@
     if(kind==='gatelog')return document.getElementById(nativeTargets.gatelog);
     return document.querySelector('.yard-grid [data-app="'+kind+'"]');
   }
+  async function refreshStaffTileAccess(){
+    const tile=document.getElementById('launchStaffManagementBtn');
+    if(!tile)return false;
+    const active=session(),api=window.YARD_HUB_SETTINGS_API||'';
+    if(!active?.token||!api){
+      tile.disabled=true;tile.classList.remove('yard-tile-active');tile.classList.add('yard-tile-locked');
+      const status=tile.querySelector('.yard-tile-status');if(status)status.textContent='AUTHENTICATION REQUIRED';
+      return false;
+    }
+    try{
+      const response=await fetch(api,{
+        method:'POST',
+        headers:{'Content-Type':'application/json','apikey':key(),'x-downtime-session':active.token},
+        body:JSON.stringify({action:'my-access'})
+      });
+      let result={};try{result=await response.json()}catch{}
+      if(!response.ok)throw new Error(result.error||'Staff access could not be verified.');
+      const allowed=result.canViewStaffUsers===true||result.canManageStaffUsers===true;
+      tile.disabled=!allowed;
+      tile.classList.toggle('yard-tile-active',allowed);
+      tile.classList.toggle('yard-tile-locked',!allowed);
+      const status=tile.querySelector('.yard-tile-status');
+      if(status)status.textContent=allowed?'LIVE APPLICATION':'RESTRICTED ACCESS';
+      return allowed;
+    }catch(error){
+      tile.disabled=true;tile.classList.remove('yard-tile-active');tile.classList.add('yard-tile-locked');
+      const status=tile.querySelector('.yard-tile-status');
+      if(status)status.textContent='STAFF ACCESS CHECK FAILED';
+      console.warn('YARDHUB Staff access check failed.',error);
+      return false;
+    }
+  }
   async function loadPublishedMenu(){
     if(loading)return loading;
     const active=session();
@@ -189,8 +221,17 @@
   }
   function bind(){
     const grid=$('.yard-grid');if(grid)grid.addEventListener('click',onGridClick,true);
-    window.addEventListener('yard-hub:shown',()=>{loadPublishedMenu()});
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#yardHub')&&!$('#yardHub').hidden)loadPublishedMenu()});
+    window.addEventListener('yard-hub:shown',async()=>{
+      await loadPublishedMenu();
+      // Reconcile the legacy launcher state against canonical Management VIEW/MANAGE rights.
+      await refreshStaffTileAccess();
+    });
+    document.addEventListener('visibilitychange',async()=>{
+      if(!document.hidden&&$('#yardHub')&&!$('#yardHub').hidden){
+        await loadPublishedMenu();
+        await refreshStaffTileAccess();
+      }
+    });
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind,{once:true});else bind();
 })();
