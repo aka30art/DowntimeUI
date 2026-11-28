@@ -141,7 +141,7 @@ try {
   const fixtureCommit = await pageA.evaluate(async ({ roleId, accounts, permissions }) => {
     const store = window.YARDHUB_GITHUB_STORE;
     const current = await store.readDatabase();
-    return store.transactDatabase({
+    const committed = await store.transactDatabase({
       expectedRevision: current.revision,
       actorId: "REAL-BROWSER-STAFF-ACCEPTANCE",
       operationId: "staff-view-fixture-" + crypto.randomUUID(),
@@ -167,6 +167,7 @@ try {
         }));
       }
     });
+    return { revision: committed.revision, commitSha: committed.commitSha };
   }, { roleId: staffRoleId, accounts: staffFixtureAccounts, permissions: staffPermissions });
   assert.ok(fixtureCommit?.revision > 0, "The two temporary canonical VIEW accounts and Management VIEW role must commit to the private test branch.");
 
@@ -185,12 +186,9 @@ try {
       const hub = document.getElementById("yardHub");
       return !!hub && !hub.hidden;
     }, null, { timeout: 60000 });
-    await page.waitForFunction(() => {
-      const tile = document.getElementById("launchStaffManagementBtn");
-      return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none";
-    }, null, { timeout: 30000 });
     await page.evaluate(() => {
       const originalFetch = window.fetch.bind(window);
+      window.__staffAccessReadback = null;
       window.__staffSettingsStateReadback = null;
       window.fetch = async (...args) => {
         const url = String(args[0]?.url || args[0] || "");
@@ -198,21 +196,34 @@ try {
         let action = "";
         try { action = JSON.parse(init.body || "{}").action || ""; } catch {}
         const response = await originalFetch(...args);
+        if (url.includes("yard-hub-settings-api") && action === "my-access") {
+          window.__staffAccessReadback = { status: response.status, body: await response.clone().json().catch(() => null) };
+        }
         if (url.includes("yard-hub-settings-api") && action === "settings-state") {
           window.__staffSettingsStateReadback = { status: response.status, body: await response.clone().json().catch(() => null) };
         }
         return response;
       };
     });
+    await page.waitForFunction(() => {
+      const tile = document.getElementById("launchStaffManagementBtn");
+      return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none" &&
+        window.__staffAccessReadback?.status === 200;
+    }, null, { timeout: 30000 });
     await page.locator("#launchStaffManagementBtn").click();
     await page.waitForFunction(() => {
       const screen = document.getElementById("yardHubSettingsScreen");
       return !!screen && !screen.hidden;
     }, null, { timeout: 30000 });
     const result = await page.evaluate(() => ({
+      access: window.__staffAccessReadback,
       readback: window.__staffSettingsStateReadback,
       homeVisible: !!document.getElementById("yardHubSettingsHome") && !document.getElementById("yardHubSettingsHome").hidden
     }));
+    assert.equal(result.access?.status, 200, fixture.username + " must receive HTTP 200 from authenticated my-access.");
+    assert.equal(result.access?.body?.user?.username, fixture.username, "my-access must resolve the logged-in user before enabling the tile.");
+    assert.equal(result.access?.body?.canViewStaffUsers, true, "The canonical Management VIEW role must enable the tile.");
+    assert.equal(result.access?.body?.canManageStaffUsers, false, "The VIEW-only test role must not gain MANAGE access.");
     assert.equal(result.readback?.status, 200, fixture.username + " must receive HTTP 200 from authenticated settings-state.");
     assert.equal(result.readback?.body?.user?.username, fixture.username, "settings-state must resolve the authenticated user in this browser profile.");
     assert.equal(result.readback?.body?.canViewStaffUsers, true, "Management VIEW must grant Staff & Management access.");
