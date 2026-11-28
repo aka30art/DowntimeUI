@@ -13,7 +13,7 @@ assert.match(structure,/const staffButton=event\.target\.closest\('\.yard-grid #
   "The real Staff tile click must route to the dedicated YARDHUB module");
 assert.match(settings,/await configureButton\(\);\s*await loadState\(\);[\s\S]*?state\?\.canViewStaffUsers===true/,
   "Staff launch must authenticate, load authoritative settings-state and accept VIEW permission");
-assert.match(settings,/setHomeVisible\(true\);showSettingsHome\(\);setStatus\(error\.message\|\|'Unable to open Staff & Management\.'\s*,\s*'error'\)/,
+assert.match(settings,/setHomeVisible\(true\);showSettingsHome\(\);\s*setStatus\(error\.message\|\|'Unable to open Staff & Management\.'\s*,\s*'error'\)/,
   "Authentication/API failures must be visible in the opened Staff workspace");
 assert.match(api,/if \(action === "settings-state"\)[\s\S]*?if \(!canViewStaffDirectory\) return json\(\{ error: "Management VIEW permission is required/,
   "The server must enforce Management VIEW before returning the Staff directory");
