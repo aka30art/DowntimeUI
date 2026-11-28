@@ -205,6 +205,8 @@ try {
         return response;
       };
     });
+    // Trigger the authenticated launcher refresh again with the API observer in place.
+    await page.evaluate(() => window.dispatchEvent(new Event("yard-hub:shown")));
     await page.waitForFunction(() => {
       const tile = document.getElementById("launchStaffManagementBtn");
       return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none" &&
