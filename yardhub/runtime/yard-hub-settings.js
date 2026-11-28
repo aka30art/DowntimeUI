@@ -196,6 +196,9 @@
       if(!canOpenStaffManagement)throw new Error('Management VIEW permission is required to access Staff & Management.');
       setHomeVisible(true);showSettingsHome();setStatus('');
     }catch(error){
+      // Keep the failure visible in the YARDHUB workspace instead of leaving
+      // the user on a launcher that says LIVE APPLICATION but does not open.
+      setHomeVisible(true);showSettingsHome();
       setStatus(error.message||'Unable to open Staff & Management.','error');
     }
   }
