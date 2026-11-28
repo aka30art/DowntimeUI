@@ -168,7 +168,7 @@
   }
   async function refreshMachineConfiguration(){
     if(!currentMachine)return;
-    const assetRequest=(access?.canReadRepairMaintenanceMachinery===true||access?.canAddRepairMaintenanceMachinery===true||access?.canManageRepairMaintenanceMachinery===true)
+    const assetRequest=access?.canReadRepairMaintenanceMachinery===true
       ?api('asset-list',{machineType:currentMachine.key})
       :Promise.resolve({assets:[]});
     const [settingsResult,modelsResult,assetResult]=await Promise.all([
@@ -552,7 +552,7 @@
       const result=wasEdit?await api('asset-update',{...payload,assetId:editingAssetId}):await api('asset-add',payload);
       const saved=result.asset;if(!saved)throw new Error('The R&M service did not confirm the machinery record.');
       await refreshMachineConfiguration();
-      const persistedAsset=settingsAssets.find(item=>item.id===saved.id&&item.make_model===makeModel&&item.status==='ACTIVE');
+      const persistedAsset=machineModels.find(item=>item.id===saved.id&&item.make_model===makeModel&&item.status==='ACTIVE');
       if(!persistedAsset)throw new Error('GitHub accepted the machinery change, but a fresh private-repository read did not confirm the registered machine. Change is NOT confirmed as saved.');
       closeOverlay('assetOverlay');editingAssetId=null;editingAssetRecord=null;
       if(fromSettings){
@@ -576,7 +576,7 @@
       await api('asset-archive',{machineType:currentMachine.key,assetId:asset.id});
       const fromSettings=assetEditorFromSettings,dashboardWasVisible=assetEditorDashboardVisible;
       await refreshMachineConfiguration();
-      if(settingsAssets.some(item=>item.id===asset.id&&item.status==='ACTIVE'))throw new Error('GitHub accepted the machinery archive request, but a fresh private-repository read still shows the machine as active. Archive is NOT confirmed.');
+      if(machineModels.some(item=>item.id===asset.id))throw new Error('GitHub accepted the machinery archive request, but a fresh private-repository read still shows the machine as active. Archive is NOT confirmed.');
       closeOverlay('assetOverlay');editingAssetId=null;editingAssetRecord=null;
       if(fromSettings){
         settingsSelectedAssetId='';
