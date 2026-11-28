@@ -55,6 +55,7 @@ const unique = "acceptance-" + runId;
 const actor = { p_actor_user_id: "acceptance-dev", p_actor_username: "DEV", p_actor_display_name: "Acceptance DEV" };
 let original = null;
 let finalSnapshotRestored = false;
+let acceptanceError = null;
 
 async function mutate(label, callback) {
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -218,14 +219,14 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
   assert.ok(read.tables.yard_roles.some(row => row.id === roleId && row.status === "ACTIVE"));
   assert.ok(read.tables.yard_role_assignments.some(row => row.user_id === unique + "-user" && row.yard_role_id === roleId));
 
-  // Presets and module settings: commit representative R&M/GATELOG configuration
-  // records, then verify them through an independent store with an empty local cache.
-  read = await store.readDatabase();
+  // Presets and module settings: use one committed transaction, then verify all
+  // settings/catalogue records through a fresh independent GitHub-backed reader.
   const rmSettings = read.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT");
-  // The configured private repository may not yet have a settings row for every
-  // category. The production API must create that row from its defaults on first save.
   const expectedModelDropdown = rmSettings ? rmSettings.model_dropdown_enabled !== true : false;
-  await mutate("rm-settings-save", tables => {
+  const rmPreset = { id: globalThis.crypto.randomUUID(), machine_type: "OTHER_EQUIPMENT", name: "Acceptance " + runId, is_other: false, created_at: now().toISOString() };
+  const gatelogCustomer = { id: globalThis.crypto.randomUUID(), customer_name: "Acceptance " + runId, active: true, created_at: now().toISOString() };
+  const gatelogWasteType = { id: globalThis.crypto.randomUUID(), label: "Acceptance " + runId, active: true, created_at: now().toISOString() };
+  await mutate("module-settings-and-preset-save", tables => {
     let row = tables.repair_maintenance_machine_settings.find(item => item.machine_type === "OTHER_EQUIPMENT");
     if (!row) {
       row = {
@@ -241,37 +242,26 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
     row.model_dropdown_enabled = expectedModelDropdown;
     row.updated_by = "DEV";
     row.updated_at = now().toISOString();
-  });
-  const rmPreset = { id: globalThis.crypto.randomUUID(), machine_type: "OTHER_EQUIPMENT", name: "Acceptance " + runId, is_other: false, created_at: now().toISOString() };
-  const gatelogCustomer = { id: globalThis.crypto.randomUUID(), customer_name: "Acceptance " + runId, active: true, created_at: now().toISOString() };
-  const gatelogWasteType = { id: globalThis.crypto.randomUUID(), label: "Acceptance " + runId, active: true, created_at: now().toISOString() };
-  await mutate("module-catalogue-presets-save", tables => {
     tables.repair_maintenance_machine_presets.push(rmPreset);
     tables.gatelog_customers.push(gatelogCustomer);
     tables.gatelog_waste_types.push(gatelogWasteType);
   });
-  const freshModuleReader = createGitHubDataStore({
-    owner, repo, branch, token, systemId: "YARDHUB-PRIMARY",
-    fetchImpl: globalThis.fetch, cacheStorage: memoryStorage()
-  });
-  const freshModuleRead = await freshModuleReader.readDatabase();
-  assert.equal(freshModuleRead.offline, false, "Module settings read-back must use a live GitHub repository read.");
+
+  // A separate store with an empty cache forces a fresh read of the private repository.
+  const spectator = createGitHubDataStore({ owner, repo, branch, token, systemId: "YARDHUB-PRIMARY", fetchImpl: globalThis.fetch, cacheStorage: memoryStorage() });
+  const spectatorRead = await spectator.readDatabase();
+  assert.equal(spectatorRead.offline, false, "Module settings read-back must use a fresh live GitHub repository read.");
   assert.equal(
-    freshModuleRead.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT")?.model_dropdown_enabled,
+    spectatorRead.tables.repair_maintenance_machine_settings.find(row => row.machine_type === "OTHER_EQUIPMENT")?.model_dropdown_enabled,
     expectedModelDropdown,
     "R&M setting value must survive a fresh repository read."
   );
-  assert.ok(freshModuleRead.tables.repair_maintenance_machine_presets.some(row => row.id === rmPreset.id && row.name === rmPreset.name),
+  assert.ok(spectatorRead.tables.repair_maintenance_machine_presets.some(row => row.id === rmPreset.id && row.name === rmPreset.name),
     "R&M preset must survive a fresh repository read.");
-  assert.ok(freshModuleRead.tables.gatelog_customers.some(row => row.id === gatelogCustomer.id && row.customer_name === gatelogCustomer.customer_name),
+  assert.ok(spectatorRead.tables.gatelog_customers.some(row => row.id === gatelogCustomer.id && row.customer_name === gatelogCustomer.customer_name),
     "GATELOG customer preset/catalogue item must survive a fresh repository read.");
-  assert.ok(freshModuleRead.tables.gatelog_waste_types.some(row => row.id === gatelogWasteType.id && row.label === gatelogWasteType.label),
+  assert.ok(spectatorRead.tables.gatelog_waste_types.some(row => row.id === gatelogWasteType.id && row.label === gatelogWasteType.label),
     "GATELOG waste type must survive a fresh repository read.");
-
-  // Spectator Read: confirm a second independent store sees the published records without a write.
-  const spectator = createGitHubDataStore({ owner, repo, branch, token, systemId: "YARDHUB-PRIMARY", fetchImpl: globalThis.fetch, cacheStorage: memoryStorage() });
-  const spectatorRead = await spectator.readDatabase();
-  assert.equal(spectatorRead.offline, false);
   assert.ok(spectatorRead.tables.downtime_reports.some(row => row.id === unique + "-downtime-report"));
   assert.ok(spectatorRead.tables.gatelog_visits.some(row => row.id === arrival.visit_id));
 
@@ -302,6 +292,9 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
   finalSnapshotRestored = true;
 
   console.log("PASS: real private-repository module acceptance (Central Bank, Central Config, DOWNTIME, GATELOG, R&M, Photo Evidence, Spectator Read, YARD ROLE); PDF archive; binary history recovery; full 39-table JSON backup/restore. All writes were isolated to a temporary Git branch.");
+} catch (error) {
+  acceptanceError = error;
+  throw error;
 } finally {
   try {
     const latest = await store.readDatabase();
@@ -320,6 +313,6 @@ assert.match(new TextDecoder().decode(pdfBytes.slice(-12)), /%%EOF/);
     await github("/git/refs/heads/" + branch, { method: "DELETE" });
   } catch (error) {
     console.error("Temporary acceptance branch cleanup warning:", error?.message || error);
-    throw error;
+    if (!acceptanceError) throw error;
   }
 }
