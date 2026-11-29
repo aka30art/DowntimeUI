@@ -88,28 +88,12 @@ try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     contexts.push(context);
     const page = await context.newPage();
-    // Install the observer before any application script runs. This captures
-    // actual API fetches even if a production module retains a fetch reference
-    // during initialization.
+    // The GitHub-native edge runtime replaces window.fetch after connection.
+    // Keep only page-error diagnostics in the pre-bootstrap init script; API
+    // observation is installed after the virtual edge fetch has been published.
     await page.addInitScript(() => {
-      const nativeFetch = window.fetch.bind(window);
       window.__yardhubSettingsApiResponses = [];
-      window.fetch = async (...args) => {
-        const url = String(args[0]?.url || args[0] || "");
-        const init = args[1] || {};
-        let requestBody = init.body || "";
-        if (!requestBody && args[0] instanceof Request) {
-          try { requestBody = await args[0].clone().text(); } catch {}
-        }
-        let action = "";
-        try { action = JSON.parse(requestBody || "{}").action || ""; } catch {}
-        const response = await nativeFetch(...args);
-        if (url.includes("yard-hub-settings-api")) {
-          const body = await response.clone().json().catch(() => null);
-          window.__yardhubSettingsApiResponses.push({ action, status: response.status, body, url });
-        }
-        return response;
-      };
+      window.__yardhubAcceptancePageErrors = [];
     });
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -129,6 +113,30 @@ try {
       throw new Error("Real browser profile " + (i + 1) + " could not connect to the private repository. Status: " + connectionStatus + "; auth: " + authStatus + "; browser errors: " + pageErrors.join(" | "));
     }
     await page.waitForFunction(() => window.YARDHUB_GITHUB_CONNECTED === true && !!window.YARDHUB_GITHUB_STORE, null, { timeout: 60000 });
+    // GitHub Edge Runtime serves the fake *.invalid function URLs in-process.
+    // Playwright page.waitForResponse cannot observe these synthetic responses,
+    // and the pre-bootstrap observer is replaced when that runtime installs.
+    // Wrap the active virtual fetch now and record the actual handler responses.
+    await page.evaluate(() => {
+      const edgeFetch = window.fetch.bind(window);
+      window.__yardhubSettingsApiResponses = [];
+      window.fetch = async (...args) => {
+        const input = args[0];
+        const url = String(input?.url || input || "");
+        let requestBody = args[1]?.body || "";
+        if (!requestBody && input instanceof Request) {
+          try { requestBody = await input.clone().text(); } catch {}
+        }
+        let action = "";
+        try { action = JSON.parse(requestBody || "{}").action || ""; } catch {}
+        const response = await edgeFetch(...args);
+        if (url.includes("yard-hub-settings-api")) {
+          const body = await response.clone().json().catch(() => null);
+          window.__yardhubSettingsApiResponses.push({ action, status: response.status, body, url });
+        }
+        return response;
+      };
+    });
     const status = await page.locator("[data-yardhub-github-status]").textContent();
     assert.match(status || "", /Connected to private GitHub data repository/i, "Each independent browser profile must establish a live private-repository connection.");
     if (i === 0) pageA = page;
@@ -213,17 +221,22 @@ try {
       const hub = document.getElementById("yardHub");
       return !!hub && !hub.hidden;
     }, null, { timeout: 60000 });
-    const waitForActionResponse = action => page.waitForResponse(response => {
-      if (!response.url().includes("yard-hub-settings-api")) return false;
-      try { return JSON.parse(response.request().postData() || "{}").action === action; }
-      catch { return false; }
-    }, { timeout: 30000 });
+    const waitForActionResponse = async action => {
+      await page.waitForFunction(actionName =>
+        (window.__yardhubSettingsApiResponses || []).some(item => item.action === actionName),
+      action, { timeout: 30000 });
+      return page.evaluate(actionName =>
+        (window.__yardhubSettingsApiResponses || []).find(item => item.action === actionName),
+      action);
+    };
 
-    const accessResponsePromise = waitForActionResponse("my-access");
-    await page.evaluate(() => window.dispatchEvent(new Event("yard-hub:shown")));
+    await page.evaluate(() => {
+      window.__yardhubSettingsApiResponses = [];
+      window.dispatchEvent(new Event("yard-hub:shown"));
+    });
     let accessResponse;
     try {
-      accessResponse = await accessResponsePromise;
+      accessResponse = await waitForActionResponse("my-access");
     } catch (error) {
       const diagnostic = await page.evaluate(() => ({
         hasSession: Boolean(window.DowntimeCentral?.session?.token),
@@ -235,8 +248,8 @@ try {
       }));
       throw new Error("Timed out waiting for real my-access response for " + fixture.username + ". Runtime diagnostic: " + JSON.stringify(diagnostic) + ". " + error.message);
     }
-    assert.equal(accessResponse.status(), 200, "The real my-access API response must be HTTP 200 for " + fixture.username + ".");
-    const accessBody = await accessResponse.json();
+    assert.equal(accessResponse.status, 200, "The real my-access API response must be HTTP 200 for " + fixture.username + ".");
+    const accessBody = accessResponse.body;
     assert.equal(accessBody.canViewStaffUsers, true, "The authenticated user must have Management VIEW.");
     assert.equal(accessBody.canManageStaffUsers, false, "The VIEW-only user must not have Management MANAGE.");
 
