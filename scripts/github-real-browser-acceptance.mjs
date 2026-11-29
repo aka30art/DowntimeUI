@@ -84,6 +84,31 @@ try {
     body: JSON.stringify({ ref: "refs/heads/" + acceptanceBranch, sha: sourceRef.object.sha })
   });
   assert.equal(createBranchResponse.ok, true, "A disposable browser-acceptance branch must be created.");
+  async function observeGitHubNativeSettingsApi(page) {
+    // Re-install after every GitHub connection/reconnection because the edge
+    // runtime replaces window.fetch when it is activated.
+    await page.evaluate(() => {
+      const edgeFetch = window.fetch.bind(window);
+      window.__yardhubSettingsApiResponses = [];
+      window.fetch = async (...args) => {
+        const input = args[0];
+        const url = String(input?.url || input || "");
+        let requestBody = args[1]?.body || "";
+        if (!requestBody && input instanceof Request) {
+          try { requestBody = await input.clone().text(); } catch {}
+        }
+        let action = "";
+        try { action = JSON.parse(requestBody || "{}").action || ""; } catch {}
+        const response = await edgeFetch(...args);
+        if (url.includes("yard-hub-settings-api")) {
+          const body = await response.clone().json().catch(() => null);
+          window.__yardhubSettingsApiResponses.push({ action, status: response.status, body, url });
+        }
+        return response;
+      };
+    });
+  }
+
   for (let i = 0; i < 2; i += 1) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     contexts.push(context);
@@ -119,30 +144,7 @@ try {
       throw new Error("Real browser profile " + (i + 1) + " could not connect to the private repository. Status: " + connectionStatus + "; auth: " + authStatus + "; browser errors: " + pageErrors.join(" | "));
     }
     await page.waitForFunction(() => window.YARDHUB_GITHUB_CONNECTED === true && !!window.YARDHUB_GITHUB_STORE, null, { timeout: 60000 });
-    // GitHub Edge Runtime serves the fake *.invalid function URLs in-process.
-    // Playwright page.waitForResponse cannot observe these synthetic responses,
-    // and the pre-bootstrap observer is replaced when that runtime installs.
-    // Wrap the active virtual fetch now and record the actual handler responses.
-    await page.evaluate(() => {
-      const edgeFetch = window.fetch.bind(window);
-      window.__yardhubSettingsApiResponses = [];
-      window.fetch = async (...args) => {
-        const input = args[0];
-        const url = String(input?.url || input || "");
-        let requestBody = args[1]?.body || "";
-        if (!requestBody && input instanceof Request) {
-          try { requestBody = await input.clone().text(); } catch {}
-        }
-        let action = "";
-        try { action = JSON.parse(requestBody || "{}").action || ""; } catch {}
-        const response = await edgeFetch(...args);
-        if (url.includes("yard-hub-settings-api")) {
-          const body = await response.clone().json().catch(() => null);
-          window.__yardhubSettingsApiResponses.push({ action, status: response.status, body, url });
-        }
-        return response;
-      };
-    });
+    await observeGitHubNativeSettingsApi(page);
     const status = await page.locator("[data-yardhub-github-status]").textContent();
     assert.match(status || "", /Connected to private GitHub data repository/i, "Each independent browser profile must establish a live private-repository connection.");
     if (i === 0) pageA = page;
@@ -213,6 +215,9 @@ try {
   for (const page of [pageA, pageB]) {
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForFunction(() => window.YARDHUB_GITHUB_CONNECTED === true && !!window.YARDHUB_GITHUB_STORE, null, { timeout: 60000 });
+    // A reload destroys the earlier observer and the auto-connect flow installs
+    // a fresh edge fetch. Re-wrap it before authenticating either VIEW-only user.
+    await observeGitHubNativeSettingsApi(page);
   }
   async function authenticateAndOpenStaff(page, fixture) {
     await page.locator("#centralUsername option[value='" + fixture.username + "']").waitFor({ state: "attached", timeout: 30000 });
