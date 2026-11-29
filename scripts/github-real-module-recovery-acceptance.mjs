@@ -137,7 +137,9 @@ try {
     arrival = result[0];
   });
   assert.ok(arrival?.visit_id && arrival?.customer_id);
-  await rpc("gatelog_register_departure", { p_visit_id: arrival.visit_id, p_actor: "DEV" });
+  const departure = await rpc("gatelog_register_departure", { p_visit_id: arrival.visit_id, p_actor: "DEV" });
+  assert.equal(departure?.[0]?.id, arrival.visit_id, "GATELOG departure handler must return the matching visit; empty result indicates the handler did not locate the ON_SITE visit.");
+  assert.equal(departure?.[0]?.status, "DEPARTED", "GATELOG departure handler must report DEPARTED before repository read-back.");
   read = await store.readDatabase();
   const visit = read.tables.gatelog_visits.find(row => row.id === arrival.visit_id);
   assert.equal(visit.status, "DEPARTED");
