@@ -221,15 +221,15 @@
   }
   function bind(){
     const grid=$('.yard-grid');if(grid)grid.addEventListener('click',onGridClick,true);
-    window.addEventListener('yard-hub:shown',async()=>{
-      await loadPublishedMenu();
-      // Reconcile the legacy launcher state against canonical Management VIEW/MANAGE rights.
-      await refreshStaffTileAccess();
+    window.addEventListener('yard-hub:shown',()=>{
+      // Menu configuration and authenticated staff permissions are independent
+      // requests. A slow or unavailable menu endpoint must never block VIEW/MANAGE
+      // permission resolution for the Staff & Management launcher.
+      void Promise.all([loadPublishedMenu(),refreshStaffTileAccess()]);
     });
-    document.addEventListener('visibilitychange',async()=>{
+    document.addEventListener('visibilitychange',()=>{
       if(!document.hidden&&$('#yardHub')&&!$('#yardHub').hidden){
-        await loadPublishedMenu();
-        await refreshStaffTileAccess();
+        void Promise.all([loadPublishedMenu(),refreshStaffTileAccess()]);
       }
     });
   }
