@@ -1068,7 +1068,11 @@ function defaultDepartmentSettings(){
   $("saveDraftBtn").disabled=true;status("Validating and saving draft snapshot...");
   try{
    const saved=await callConfig("central-config-save-draft",{config,draftVersion,nextVersion,note:"Saved from Central Data Bank Admin"});
-   await loadState();status("Draft saved as version v"+saved.draftVersion+". The published configuration and live tracker are unchanged.");
+   await loadState();
+   if(Number(draftVersion)!==Number(saved.draftVersion)||stable(model.draft)!==stable(config)){
+    throw new Error("GitHub accepted the draft request, but a fresh private-repository read did not confirm the saved draft and version. The change is NOT confirmed as saved.");
+   }
+   status("Draft saved and verified from the private GitHub repository as version v"+saved.draftVersion+". The published configuration and live tracker are unchanged.");
   }catch(error){status(error.message,true);$("saveDraftBtn").disabled=false}
  }
  async function publish(){
@@ -1079,13 +1083,29 @@ function defaultDepartmentSettings(){
   const approved=window.confirm("AUTHORISE RELEASE v"+draftVersion+"?\n\n"+Number(counts.added||0)+" additions · "+Number(counts.modified||0)+" modifications · "+Number(counts.removed||0)+" removals.\n\nYou have reviewed the impact report. This publishes the reviewed configuration registry. The YARD HUB launcher structure will update for authenticated users; operational records and DOWNTIME module behaviour are not changed.");
   if(!approved)return;
   $("publishBtn").disabled=true;status("Publishing reviewed configuration release...");
-  try{const saved=await callConfig("central-config-publish",{draftVersion,publishedVersion,impactToken:impactReviewedToken});impactReviewedToken="";impactReport=null;await loadState();status("Configuration v"+saved.publishedVersion+" published. YARD HUB menu changes are now available to authenticated users after the launcher refreshes. DOWNTIME operational records remain unchanged.");}
+  try{
+   const expectedPublished=stable(model.draft);
+   const saved=await callConfig("central-config-publish",{draftVersion,publishedVersion,impactToken:impactReviewedToken});
+   impactReviewedToken="";impactReport=null;await loadState();
+   if(Number(publishedVersion)!==Number(saved.publishedVersion)||Number(model.publishedVersion)!==Number(saved.publishedVersion)||stable(model.published)!==expectedPublished){
+    throw new Error("GitHub accepted the publish request, but a fresh private-repository read did not confirm the published version and payload. Publication is NOT confirmed.");
+   }
+   status("Configuration v"+saved.publishedVersion+" published and verified from the private GitHub repository. YARD HUB menu changes are now available to authenticated users after the launcher refreshes. DOWNTIME operational records remain unchanged.");
+  }
   catch(error){status(error.message,true);$("publishBtn").disabled=false}
  }
  async function restoreVersion(sourceVersion){
   if(!window.confirm("Restore version v"+sourceVersion+" as a new draft? The current published version will remain active until a separate publish action."))return;
   status("Restoring historical snapshot as a new draft...");
-  try{const result=await callConfig("central-config-restore-draft",{sourceVersion,draftVersion,nextVersion});await loadState();showSection("overview");status("Version v"+sourceVersion+" restored as new draft v"+result.draftVersion+". Review and publish when ready.");}
+  try{
+   const result=await callConfig("central-config-restore-draft",{sourceVersion,draftVersion,nextVersion});
+   await loadState();
+   const restored=versions.some(item=>Number(item.version)===Number(result.draftVersion)&&item.action==="restore-draft");
+   if(Number(draftVersion)!==Number(result.draftVersion)||!restored||!model.draft){
+    throw new Error("GitHub accepted the restore request, but a fresh private-repository read did not confirm the restored draft version. Restore is NOT confirmed.");
+   }
+   showSection("overview");status("Version v"+sourceVersion+" restored and verified from the private GitHub repository as new draft v"+result.draftVersion+". Review and publish when ready.");
+  }
   catch(error){status(error.message,true)}
  }
  async function refresh(){

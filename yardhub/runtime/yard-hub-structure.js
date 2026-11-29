@@ -23,6 +23,51 @@
     if(kind==='gatelog')return document.getElementById(nativeTargets.gatelog);
     return document.querySelector('.yard-grid [data-app="'+kind+'"]');
   }
+  const staffAccessDiagnostics=window.__YARDHUB_STAFF_ACCESS_DIAGNOSTICS={
+    invocations:0,launcherEvents:0,fetchStarted:0,fetchStatus:null,lastError:null,
+    bound:false,lastSessionUser:null,hasSessionToken:false,api:''
+  };
+  async function refreshStaffTileAccess(){
+    staffAccessDiagnostics.invocations++;
+    const tile=document.getElementById('launchStaffManagementBtn');
+    if(!tile){staffAccessDiagnostics.lastError='Staff launcher tile not found';return false;}
+    const active=session(),api=window.YARD_HUB_SETTINGS_API||'';
+    staffAccessDiagnostics.lastSessionUser=active?.user?.username||null;
+    staffAccessDiagnostics.hasSessionToken=Boolean(active?.token);
+    staffAccessDiagnostics.api=api;
+    if(!active?.token||!api){
+      staffAccessDiagnostics.lastError='Missing authenticated session token or settings API endpoint';
+      tile.disabled=true;tile.classList.remove('yard-tile-active');tile.classList.add('yard-tile-locked');
+      const status=tile.querySelector('.yard-tile-status');if(status)status.textContent='AUTHENTICATION REQUIRED';
+      return false;
+    }
+    try{
+      staffAccessDiagnostics.fetchStarted++;
+      const response=await fetch(api,{
+        method:'POST',
+        headers:{'Content-Type':'application/json','apikey':key(),'x-downtime-session':active.token},
+        body:JSON.stringify({action:'my-access'})
+      });
+      staffAccessDiagnostics.fetchStatus=response.status;
+      let result={};try{result=await response.json()}catch{}
+      if(!response.ok)throw new Error(result.error||'Staff access could not be verified.');
+      staffAccessDiagnostics.lastError=null;
+      const allowed=result.canViewStaffUsers===true||result.canManageStaffUsers===true;
+      tile.disabled=!allowed;
+      tile.classList.toggle('yard-tile-active',allowed);
+      tile.classList.toggle('yard-tile-locked',!allowed);
+      const status=tile.querySelector('.yard-tile-status');
+      if(status)status.textContent=allowed?'LIVE APPLICATION':'RESTRICTED ACCESS';
+      return allowed;
+    }catch(error){
+      tile.disabled=true;tile.classList.remove('yard-tile-active');tile.classList.add('yard-tile-locked');
+      const status=tile.querySelector('.yard-tile-status');
+      if(status)status.textContent='STAFF ACCESS CHECK FAILED';
+      staffAccessDiagnostics.lastError=error?.message||String(error);
+      console.warn('YARDHUB Staff access check failed.',error);
+      return false;
+    }
+  }
   async function loadPublishedMenu(){
     if(loading)return loading;
     const active=session();
@@ -155,6 +200,24 @@
     window.dispatchEvent(new Event('yard-hub:shown'));
   }
   function onGridClick(event){
+    // Staff & Management is a dedicated YARDHUB workspace, not the legacy
+    // tracker settings view. Intercept the built-in tile before any legacy
+    // bubble-phase handler, even while the published menu is still loading.
+    const staffButton=event.target.closest('.yard-grid #launchStaffManagementBtn');
+    if(staffButton){
+      event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
+      const openStaff=window.openYardHubStaffManagement;
+      if(typeof openStaff!=='function'){
+        const status=document.getElementById('yardFloorStatus');
+        if(status)status.textContent='STAFF MANAGEMENT UNAVAILABLE · RELOAD YARDHUB';
+        return;
+      }
+      Promise.resolve().then(()=>openStaff()).catch(error=>{
+        const status=document.getElementById('yardFloorStatus');
+        if(status)status.textContent='STAFF MANAGEMENT FAILED · '+(error?.message||'Unable to open workspace');
+      });
+      return;
+    }
     const button=event.target.closest('.yard-grid .yard-tile[data-structure-id]');
     if(!button||!menu)return;
     const entry=menu.departments.find(item=>item.id===button.dataset.structureId);
@@ -170,9 +233,21 @@
     }
   }
   function bind(){
+    staffAccessDiagnostics.bound=true;
+    window.refreshYardHubStaffTileAccess=refreshStaffTileAccess;
     const grid=$('.yard-grid');if(grid)grid.addEventListener('click',onGridClick,true);
-    window.addEventListener('yard-hub:shown',()=>{loadPublishedMenu()});
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#yardHub')&&!$('#yardHub').hidden)loadPublishedMenu()});
+    window.addEventListener('yard-hub:shown',()=>{
+      staffAccessDiagnostics.launcherEvents++;
+      // Menu configuration and authenticated staff permissions are independent
+      // requests. A slow or unavailable menu endpoint must never block VIEW/MANAGE
+      // permission resolution for the Staff & Management launcher.
+      void Promise.all([loadPublishedMenu(),refreshStaffTileAccess()]);
+    });
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden&&$('#yardHub')&&!$('#yardHub').hidden){
+        void Promise.all([loadPublishedMenu(),refreshStaffTileAccess()]);
+      }
+    });
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind,{once:true});else bind();
 })();

@@ -16,7 +16,7 @@ jobs:
   private-repository-acceptance:
     name: Verify the configured private YARDHUB data repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - name: Check private-repository credentials
         id: credentials
@@ -44,6 +44,44 @@ jobs:
       - name: Install test dependencies
         if: steps.credentials.outputs.configured == 'true'
         run: npm install --no-audit --no-fund
+      - name: Wait for GitHub API primary rate limit reset
+        if: steps.credentials.outputs.configured == 'true'
+        shell: bash
+        env:
+          YARDHUB_DATA_TOKEN: ${{ secrets.YARDHUB_DATA_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The full private-repository suite reads all 39 table shards repeatedly
+          # for independent readers, optimistic writes, recovery and two browsers.
+          # Starting with a positive-but-small quota causes a predictable 403 halfway
+          # through and can strand a disposable acceptance branch. Require headroom.
+          min_required=3000
+          while true; do
+            response="$(curl --fail --silent --show-error \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $YARDHUB_DATA_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              https://api.github.com/rate_limit)"
+            remaining="$(jq -r '.resources.core.remaining // 0' <<< "$response")"
+            reset="$(jq -r '.resources.core.reset // 0' <<< "$response")"
+            if [[ "$remaining" =~ ^[0-9]+$ ]] && (( remaining >= min_required )); then
+              echo "GitHub core API quota available: $remaining requests (minimum required: $min_required)."
+              exit 0
+            fi
+            now="$(date +%s)"
+            wait_seconds=$((reset - now + 5))
+            if (( wait_seconds <= 0 )); then
+              echo "Rate-limit reset has passed; checking quota again."
+              sleep 5
+              continue
+            fi
+            if (( wait_seconds > 3300 )); then
+              echo "::error::GitHub API quota is below the minimum acceptance threshold; reset is more than 55 minutes away."
+              exit 1
+            fi
+            echo "GitHub core API quota is $remaining; at least $min_required requests are required. Waiting $wait_seconds seconds for the primary reset."
+            sleep "$wait_seconds"
+          done
       - name: Run real GitHub repository acceptance
         if: steps.credentials.outputs.configured == 'true'
         run: npm run test:github-real
