@@ -190,42 +190,41 @@ try {
       const hub = document.getElementById("yardHub");
       return !!hub && !hub.hidden;
     }, null, { timeout: 60000 });
-    await page.evaluate(() => {
-      const originalFetch = window.fetch.bind(window);
-      window.__staffAccessReadback = null;
-      window.__staffSettingsStateReadback = null;
-      window.fetch = async (...args) => {
-        const url = String(args[0]?.url || args[0] || "");
-        const init = args[1] || {};
-        let action = "";
-        try { action = JSON.parse(init.body || "{}").action || ""; } catch {}
-        const response = await originalFetch(...args);
-        if (url.includes("yard-hub-settings-api") && action === "my-access") {
-          window.__staffAccessReadback = { status: response.status, body: await response.clone().json().catch(() => null) };
-        }
-        if (url.includes("yard-hub-settings-api") && action === "settings-state") {
-          window.__staffSettingsStateReadback = { status: response.status, body: await response.clone().json().catch(() => null) };
-        }
-        return response;
-      };
-    });
-    // Trigger the authenticated launcher refresh again with the API observer in place.
+    const matchesApiAction = action => response => {
+      const request = response.request();
+      if (!request.url().includes("yard-hub-settings-api")) return false;
+      let payload = {};
+      try { payload = JSON.parse(request.postData() || "{}"); } catch {}
+      return payload.action === action;
+    };
+
+    // Observe actual browser network responses. This captures requests made by
+    // production code even when its fetch reference was bound before the test
+    // installed instrumentation.
+    const accessResponsePromise = page.waitForResponse(matchesApiAction("my-access"), { timeout: 30000 });
     await page.evaluate(() => window.dispatchEvent(new Event("yard-hub:shown")));
+    const accessResponse = await accessResponsePromise;
+    const accessBody = await accessResponse.json().catch(() => null);
+
     await page.waitForFunction(() => {
       const tile = document.getElementById("launchStaffManagementBtn");
-      return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none" &&
-        window.__staffAccessReadback?.status === 200;
+      return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none";
     }, null, { timeout: 30000 });
+
+    const settingsStateResponsePromise = page.waitForResponse(matchesApiAction("settings-state"), { timeout: 30000 });
     await page.locator("#launchStaffManagementBtn").click();
+    const settingsStateResponse = await settingsStateResponsePromise;
+    const settingsStateBody = await settingsStateResponse.json().catch(() => null);
+
     await page.waitForFunction(() => {
       const screen = document.getElementById("yardHubSettingsScreen");
       return !!screen && !screen.hidden;
     }, null, { timeout: 30000 });
     const result = await page.evaluate(() => ({
-      access: window.__staffAccessReadback,
-      readback: window.__staffSettingsStateReadback,
       homeVisible: !!document.getElementById("yardHubSettingsHome") && !document.getElementById("yardHubSettingsHome").hidden
     }));
+    result.access = { status: accessResponse.status(), body: accessBody };
+    result.readback = { status: settingsStateResponse.status(), body: settingsStateBody };
     assert.equal(result.access?.status, 200, fixture.username + " must receive HTTP 200 from authenticated my-access.");
     assert.equal(result.access?.body?.user?.username, fixture.username, "my-access must resolve the logged-in user before enabling the tile.");
     assert.equal(result.access?.body?.canViewStaffUsers, true, "The canonical Management VIEW role must enable the tile.");
@@ -235,6 +234,7 @@ try {
     assert.equal(result.readback?.body?.canViewStaffUsers, true, "Management VIEW must grant Staff & Management access.");
     assert.equal(result.readback?.body?.canManageStaffUsers, false, "The test account must remain VIEW-only.");
     assert.equal(result.homeVisible, true, "The dedicated Staff & Management home must render after the real tile click.");
+    console.log("PASS: " + fixture.username + " independently authenticated; my-access and settings-state returned HTTP 200 with Management VIEW=true and MANAGE=false; Staff & Management home rendered.");
   }
   await authenticateAndOpenStaff(pageA, staffViewerA);
   await authenticateAndOpenStaff(pageB, staffViewerB);
