@@ -94,6 +94,12 @@ try {
     await page.addInitScript(() => {
       window.__yardhubSettingsApiResponses = [];
       window.__yardhubAcceptancePageErrors = [];
+      window.addEventListener("error", event => {
+        window.__yardhubAcceptancePageErrors.push(String(event.message || event.error?.message || "window error"));
+      });
+      window.addEventListener("unhandledrejection", event => {
+        window.__yardhubAcceptancePageErrors.push(String(event.reason?.message || event.reason || "unhandled rejection"));
+      });
     });
     const pageErrors = [];
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -244,6 +250,8 @@ try {
         settingsApi: window.YARD_HUB_SETTINGS_API || null,
         hubVisible: Boolean(document.getElementById("yardHub") && !document.getElementById("yardHub").hidden),
         capturedResponses: window.__yardhubSettingsApiResponses || [],
+        structureBound: window.__YARDHUB_STAFF_ACCESS_DIAGNOSTICS?.bound ?? null,
+        staffAccess: window.__YARDHUB_STAFF_ACCESS_DIAGNOSTICS || null,
         pageErrors: window.__yardhubAcceptancePageErrors || []
       }));
       throw new Error("Timed out waiting for real my-access response for " + fixture.username + ". Runtime diagnostic: " + JSON.stringify(diagnostic) + ". " + error.message);
