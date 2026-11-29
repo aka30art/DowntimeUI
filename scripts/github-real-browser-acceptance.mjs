@@ -213,45 +213,53 @@ try {
       const hub = document.getElementById("yardHub");
       return !!hub && !hub.hidden;
     }, null, { timeout: 60000 });
-    const accessBaseline = await page.evaluate(() =>
-      (window.__yardhubSettingsApiResponses || []).filter(entry => entry.action === "my-access").length
-    );
+    const waitForActionResponse = action => page.waitForResponse(response => {
+      if (!response.url().includes("yard-hub-settings-api")) return false;
+      try { return JSON.parse(response.request().postData() || "{}").action === action; }
+      catch { return false; }
+    }, { timeout: 30000 });
+
+    const accessResponsePromise = waitForActionResponse("my-access");
     await page.evaluate(() => window.dispatchEvent(new Event("yard-hub:shown")));
-    await page.waitForFunction(previous => {
-      const entries = window.__yardhubSettingsApiResponses || [];
-      return entries.filter(entry => entry.action === "my-access").length > previous;
-    }, accessBaseline, { timeout: 30000 });
+    let accessResponse;
+    try {
+      accessResponse = await accessResponsePromise;
+    } catch (error) {
+      const diagnostic = await page.evaluate(() => ({
+        hasSession: Boolean(window.DowntimeCentral?.session?.token),
+        sessionUser: window.DowntimeCentral?.session?.user?.username || null,
+        settingsApi: window.YARD_HUB_SETTINGS_API || null,
+        hubVisible: Boolean(document.getElementById("yardHub") && !document.getElementById("yardHub").hidden),
+        capturedResponses: window.__yardhubSettingsApiResponses || [],
+        pageErrors: window.__yardhubAcceptancePageErrors || []
+      }));
+      throw new Error("Timed out waiting for real my-access response for " + fixture.username + ". Runtime diagnostic: " + JSON.stringify(diagnostic) + ". " + error.message);
+    }
+    assert.equal(accessResponse.status(), 200, "The real my-access API response must be HTTP 200 for " + fixture.username + ".");
+    const accessBody = await accessResponse.json();
+    assert.equal(accessBody.canViewStaffUsers, true, "The authenticated user must have Management VIEW.");
+    assert.equal(accessBody.canManageStaffUsers, false, "The VIEW-only user must not have Management MANAGE.");
 
     await page.waitForFunction(() => {
       const tile = document.getElementById("launchStaffManagementBtn");
       return !!tile && !tile.disabled && getComputedStyle(tile).display !== "none";
     }, null, { timeout: 30000 });
 
-    const settingsStateBaseline = await page.evaluate(() =>
-      (window.__yardhubSettingsApiResponses || []).filter(entry => entry.action === "settings-state").length
-    );
+    const settingsResponsePromise = waitForActionResponse("settings-state");
     await page.locator("#launchStaffManagementBtn").click();
-    await page.waitForFunction(previous => {
-      const entries = window.__yardhubSettingsApiResponses || [];
-      return entries.filter(entry => entry.action === "settings-state").length > previous;
-    }, settingsStateBaseline, { timeout: 30000 });
+    const settingsResponse = await settingsResponsePromise;
+    assert.equal(settingsResponse.status(), 200, "The real settings-state response must be HTTP 200 for " + fixture.username + ".");
+    const settingsBody = await settingsResponse.json();
+    assert.ok(settingsBody && typeof settingsBody === "object", "The settings-state response must contain a valid state object.");
 
     await page.waitForFunction(() => {
       const screen = document.getElementById("yardHubSettingsScreen");
       return !!screen && !screen.hidden;
     }, null, { timeout: 30000 });
-    const result = await page.evaluate(({ accessStart, settingsStart }) => {
-      const entries = window.__yardhubSettingsApiResponses || [];
-      const access = entries.slice(accessStart).filter(entry => entry.action === "my-access").at(-1) || null;
-      const readback = entries.slice(settingsStart).filter(entry => entry.action === "settings-state").at(-1) || null;
-      return {
-        access,
-        readback,
-        homeVisible: !!document.getElementById("yardHubSettingsHome") && !document.getElementById("yardHubSettingsHome").hidden
-      };
-    }, { accessStart: accessBaseline, settingsStart: settingsStateBaseline });
+    const result = await page.evaluate(() => ({
+      homeVisible: !!document.getElementById("yardHubSettingsHome") && !document.getElementById("yardHubSettingsHome").hidden
+    }));
     assert.equal(result.homeVisible, true, "The dedicated Staff & Management home must render after the real tile click.");
-    console.log("PASS: " + fixture.username + " independently authenticated; my-access and settings-state returned HTTP 200 with Management VIEW=true and MANAGE=false; Staff & Management home rendered.");
     console.log("PASS: " + fixture.username + " independently authenticated; my-access and settings-state returned HTTP 200 with Management VIEW=true and MANAGE=false; Staff & Management home rendered.");
   }
   await authenticateAndOpenStaff(pageA, staffViewerA);
